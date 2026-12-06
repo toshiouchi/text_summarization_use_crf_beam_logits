@@ -1,4 +1,4 @@
-
+# CRF層を導入した非自己回帰型テキスト要約モデルの Viterbi デコーディングに繰り返し抑制を用いたクロスエントロピー最小化によるファインチューニングの報告。
 
 ## 計算を行った動機
 
@@ -76,6 +76,8 @@ target_text_length は、教師文章の長さ
 
 ### crf_beam_logits と教師文章のクロスエントロピーロス
 
+#### crf_loss
+
 CRF層の学習を行うために crf_loss を計算した。crf_loss は、crf_beam_logits と教師文章の top-k 近似を意識したクロスエントロピーロスであり、
 
 ```
@@ -105,7 +107,7 @@ beam_emssions_score, beam_targets = torch.topk( emissions, beam, -1 )
 
 です。labels は教師文章です。
 
-### crf_beam_logits
+#### crf_beam_logits
 
 crf_beam_logits は、beam_emission_scores と beam_transition_matrix を、top-k 近似された放出確率と転移確率として、
 

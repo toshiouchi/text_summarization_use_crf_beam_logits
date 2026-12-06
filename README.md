@@ -1,94 +1,91 @@
-# CRF層を導入した非自己回帰型テキスト要約モデルの Viterbi デコーディングに繰り返し抑制を用いたクロスエントロピー最小化によるファインチューニングの報告。
+# A report on fine-tuning a non-autoregressive text summarization model—incorporating a CRF layer—via cross-entropy minimization, utilizing repetition suppression during Viterbi decoding.
 
-## 計算を行った動機
+## Motivation for performing the calculations
 
-我々は CRF 層を導入した非自己回帰型モデルにおいて繰り返し抑制のアルゴリズムを導入している。
+We incorporate a repetition-suppression algorithm into a non-autoregressive model that employs a CRF layer.
 
-https://qiita.com/toshiouchi/items/b7fcac13f0012ec4d3ad
+https://github.com/toshiouchi/stochastic_viterbi_sampling
 
-一般的に CRF 層を導入したモデルでの学習においては、繰り返し抑制を考慮しない対数尤度の最大化が行われる。CRF 層を考慮した場合、シーケンス i - 1 から i　への遷移行列を導入する。遷移行列は次元の大きな2次元行列のために、計算資源の節約と計算時間を短くするために、放出確率に top-k 近似が必要になり、注目する語彙を少数に絞ることになる。繰り返し抑制を考慮しない対数尤度の最大化は、分母は近似の影響を受けるが、分子は近似の影響を受けない。この分子の近似の影響を受けないことが功を奏して、放出確率に top-k 近似
+n models incorporating a CRF layer, training is generally performed by maximizing the log-likelihood without accounting for repetition suppression. When a CRF layer is used, a transition matrix representing transitions from sequence position $i-1$ to $i$ is introduced. Because this transition matrix is ​​high-dimensional, a "top-k" approximation is applied to the emission probabilities—limiting the vocabulary under consideration to a small subset—to conserve computational resources and reduce processing time. In log-likelihood maximization that does not account for repetition suppression, the denominator is affected by this approximation, but the numerator remains unaffected. This property is advantageous: even when a top-k approximation is applied to the emission probabilities, it is still possible to train the model across the entire vocabulary. However, it is unclear how to incorporate repetition suppression into the log-likelihood maximization objective. Consequently, the pre-training phase is conducted using log-likelihood maximization without repetition suppression.
 
-https://qiita.com/toshiouchi/items/cbf234d1040a90247fde
+https://github.com/toshiouchi/text_summarize_glat
 
-を行っても、繰り返し抑制を考慮しない対数尤度の最大化学習ではすべての語彙について学習を行うことができる。しかし、対数尤度最大化学習に繰り返し抑制を取り入れる方法がわからない。そのため、事前学習は繰り返し抑制のない対数尤度最大化で学習を行う。
+To incorporate repetition suppression into the training process, an appropriate approach—as employed here—is to perform fine-tuning using a cross-entropy loss, where repetition suppression is applied to Viterbi decoding with top-k approximation.
 
-https://qiita.com/toshiouchi/items/cbf234d1040a90247fde
+## Computing environment
 
-繰り返し抑制を考慮した学習を行うためには、今回実施したようにファインチューニングとして、top-k 近似を用いた Viterbi デコーディングに繰り返し抑制を適用したクロスエントロピーロスによる学習を行うのが妥当と考えられる。
+### About GPU
 
-## 計算環境
+The GPU used—though an older model—is a single RTX A6000 with 48GB of memory.
 
-### GPUについて
+### About training data
 
-使用したGPUは、古いものになるが RTX A6000 Memory 48GB、1枚である。
+For the training data, I used the CNN/DailyMail dataset. If the data is used in its raw text format, the processes of loading it and converting it into token IDs via a tokenizer become time-consuming each time. To address this, I prepared the training data by first processing it through the tokenizer and then saving the result as a pickle file. You can find the script used to generate this data—`build_data.ipynb`—on GitHub. If I recall correctly, I ran this script after downloading the CNN/DailyMail dataset from Kaggle.
 
-### 学習データについて
+## Non-autoregressive text summarization models incorporating a CRF layer, etc.
 
-学習データは、CNN Dailymail を使わせていただきました。文章のままのデータで学習を行うと、毎回、読み込みと tokenizer での token_id への変換に時間がかかる。このため、学習のために準備するデータは、 tokenizer で変換して pickle で保存したデータとした。データを作るプログラムを、build_data.ipynb として Github においておきます。Kaggle の CNN Dailymail のデータをダウンロードしておいてプログラムを動かしたと記憶しています。
+### model
 
-## CRF層を導入した非自己回帰型テキスト要約モデルなど
-
-### モデル
-
-モデルは、
+The model architecture is as follows:
 
 ```
-BERT + transformer_decoder + layer_norm + linear + CRF 層
+BERT + transformer_decoder + layer_norm + linear + CRF layer
 ```
 
-である。BERT への入力は、CNN Dailymail の article を bert tokenizer を 512 token に制限して　tokenize したものである、教師データは、CNN Dailymail の highlights を 128 token に制限して tokenize したものである。BERT の出力シーケンス長は 512 であり、transformer_decoder への memory 入力のシーケンス長は 512 で、tgt 入力は 128 である。transformer_decoder は pytorch の transformer_decoder を用いた。transformer_decoder の出力シーケンス長は 128 であり（形状：(batch_size, 128, d_model = 1024 )）、これを、layer_norm と linear を通して、( batch_size, 128, len(tokenizer) ) に変換して、CRF層に入力する。CRF 層は、
+The input to the BERT model consists of articles from the CNN/DailyMail dataset, tokenized using the BERT tokenizer and truncated to 512 tokens. The training targets (ground truth) consist of the corresponding highlights from the CNN/DailyMail dataset, tokenized and truncated to 128 tokens. The output sequence length from the BERT model is 512; this serves as the "memory" input to the `transformer_decoder`, while the target (`tgt`) input has a sequence length of 128. We utilized the `transformer_decoder` implementation from PyTorch. The output of the `transformer_decoder` has a sequence length of 128 (with a shape of `(batch_size, 128, d_model=1024)`). This output is passed through a layer normalization (`layer_norm`) and a linear layer to produce a tensor of shape `(batch_size, 128, len(tokenizer))`, which is then fed into the CRF layer.
+
+For the CRF layer, we used a modified version of the implementation (`dynamic_crf_layer.py`) found in the following resources:
 
 https://arxiv.org/pdf/2102.08220
 
 https://github.com/yxuansu/NAG-BERT/tree/main
 
-の CRF 層( dynamic_crf_layer.py )を修正して用いた。尤度の分子を計算する _compute_score と分母を計算する _compute_normalizer は引用の Github そのものを使わせていただきました。forwrd は、Viterbi アルゴリズムに繰り返し抑制を反映できるように修正しました。CRF 層の Viterbi アルゴリズムの出力は、(batch_size, 128 ) です。
+We incorporated the original `_compute_score` (for calculating the numerator of the likelihood) and `_compute_normalizer` (for the denominator) functions directly from the referenced GitHub repository. The `forward` method was modified to allow the Viterbi algorithm to account for repetition suppression. The output of the Viterbi algorithm within the CRF layer has a shape of `(batch_size, 128)`.
 
-### テキスト長予測について
+### On Text Length Prediction
 
-非自己回帰型テキスト要約では、生成する文章の長さを決めてやらないとモデルがうまく文章を生成できないようです。そこで、学習時には、テキスト長を教師文章の PAD を除外した部分の長さにし、その値を使って、テキスト長予測関数を学習させました。テキスト長予測関数は、
+n non-autoregressive text summarization, the model often struggles to generate coherent text unless the target length is specified. To address this, during training, we set the target length to the length of the ground-truth text (excluding padding tokens) and used this value to train a text-length prediction function. The text-length prediction function is implemented as follows:
 
 ```
-定義
- self.length_prediction_linear = nn.Linear( dim_embedding, max_target_length + 1  ).to(device)
+Definition
+self.length_prediction_linear = nn.Linear(dim_embedding, max_target_length + 1).to(device)
 
-関数の実行
-predicted_text_logits = self.length_prediction_linear( memory[:,0,:] )
-memory は、BERT の出力
+Execution
+predicted_text_logits = self.length_prediction_linear(memory[:, 0, :])
+(where 'memory' is the output from BERT)
 
-損失関数
+Loss Function
 loss_length = criterion_length(predicted_text_logits, target_text_length)
-target_text_length は、教師文章の長さ
+(where 'target_text_length' is the length of the ground-truth text)
 ```
 
-のように、長さ自体を予測するのではなく、0から128 までの logits を予測して 学習させました。
+Rather than predicting the length value directly, the model is trained to predict logits corresponding to a range of lengths (from 0 to 128).
 
-### transformer_decoder の tgt 入力
+### `tgt` input for `transformer_decoder`
 
-モデルの説明において、transformer_decoder の memory 入力は BERT の出力ですが、tgt 入力が何だかわからないと思います。tgt 入力は、基本的に
+In the model description, the `memory` input for the `transformer_decoder` is the output from BERT; however, it may not be clear what the `tgt` input is. Essentially, the `tgt` input looks like this:
 
 ```
 [CLS],[MASK],[MASK]…[MASK],[SEP],[EOS],[EOS],[PAD]…[PAD]
--------------------テキスト長----------------
+-------------------Text Length----------------
 ----------------------------128--------------------------
 ```
-です。
 
-### crf_beam_logits と教師文章のクロスエントロピーロス
+### Cross-entropy loss between `crf_beam_logits` and the ground-truth text
 
 #### crf_loss
 
-CRF層の学習を行うために crf_loss を計算した。crf_loss は、crf_beam_logits と教師文章の top-k 近似を意識したクロスエントロピーロスであり、
+To train the CRF layer, we calculate `crf_loss`. This loss is a cross-entropy loss based on `crf_beam_logits` and a top-k approximation of the target sequences, computed as follows:
 
 ```
-mask = (beam_targets == labels.unsqueeze(-1))  # 形状: (B, S, beam)
+mask = (beam_targets == labels.unsqueeze(-1))  # Shape: (B, S, beam)
 
-is_in_beam = mask.any(dim=-1)  # 形状: (B, S)
+is_in_beam = mask.any(dim=-1)  # Shape: (B, S)
 
-captions_beam = torch.argmax(mask.to(torch.int32), dim=-1)  # 形状: (B, S)
+captions_beam = torch.argmax(mask.to(torch.int32), dim=-1)  # Shape: (B, S)
 
 PAD_TOKEN_ID = 0
-is_not_pad = (labels != PAD_TOKEN_ID)  # 形状: (B, S)
+is_not_pad = (labels != PAD_TOKEN_ID)  # Shape: (B, S)
 
 valid_mask = is_in_beam & is_not_pad
 
@@ -99,17 +96,18 @@ criterion2 = nn.CrossEntropyLoss(ignore_index=IGNORE_IDX)
 crf_loss = criterion2(crf_beam_logits.transpose(1, 2), captions_beam)                        
 
 ```
-で求める。ここで、beam_targets は、emissions を CRF層 へ渡す放出確率を top-k 近似したときに次のように定義されるものです。beam を beam幅として、
+
+Here, `beam_targets` is defined as follows, based on a top-k approximation of the emission probabilities passed from `emissions` to the CRF layer. Letting `beam` represent the beam width:
 
 ```
-beam_emssions_score, beam_targets = torch.topk( emissions, beam, -1 )
+beam_emissions_score, beam_targets = torch.topk( emissions, beam, -1 )
 ```
 
-です。labels は教師文章です。
+`labels` refers to the ground-truth sequences.
 
 #### crf_beam_logits
 
-crf_beam_logits は、beam_emission_scores と beam_transition_matrix を、top-k 近似された放出確率と転移確率として、
+`crf_beam_logits` is calculated using `beam_emission_scores` and `beam_transition_matrix`—representing top-k approximated emission and transition probabilities—as follows:
 
 ```
 def compute_crf_beam_logits(self, beam_emission_scores, beam_transition_matrix ):
@@ -179,21 +177,20 @@ def compute_crf_beam_logits(self, beam_emission_scores, beam_transition_matrix )
 
     return crf_beam_logits
 ```
-で計算されます。
 
-## 計算について
+## About calculation
 
-### 損失のグラフ
+### Loss graph
 
-損失は
+The loss is defined as follows:
 
 ```
 loss = 1.0 * crf_loss + ce_coef * ce_loss + length_coef * length_loss
 ```
 
-とした。ここで、ce_loss は、transformer_decoder の出力を layer_norm と linear に通した放出確率と教師文章のクロスエントロピーロスです。
+Here, `ce_loss` is the cross-entropy loss between the ground-truth text and the emission probabilities—obtained by passing the output of the `transformer_decoder` through a `layer_norm` layer and a linear layer.
 
-#### 全体のグラフ
+#### Loss graph
 
 ![Screenshot from 2026-12-04 11-23-22.png](https://qiita-image-store.s3.ap-northeast-1.amazonaws.com/0/2958180/c6a0f91b-326b-43e5-aa47-6efca3ab9829.png)
 
@@ -206,7 +203,7 @@ loss = 1.0 * crf_loss + ce_coef * ce_loss + length_coef * length_loss
 #### length_loss
 ![Screenshot from 2026-12-04 11-24-45.png](https://qiita-image-store.s3.ap-northeast-1.amazonaws.com/0/2958180/c5d433b4-2af1-4245-87b2-aad414bb7278.png)
 
-### 各指標のグラフ
+### Graphs for each indicator
 
 #### rouge1
 ![Screenshot from 2026-12-04 11-25-13.png](https://qiita-image-store.s3.ap-northeast-1.amazonaws.com/0/2958180/b60d2fa2-fa78-45fd-8475-a60857bccdfc.png)
@@ -242,11 +239,11 @@ loss = 1.0 * crf_loss + ce_coef * ce_loss + length_coef * length_loss
 return = 5.0 * rouge1 + 5.0 * rouge2 + 5.0 * rougeL + 1.0 * bert
 ```
 
-## テストデータでのテスト
+## Testing with test data
 
-テストデータは1000データで batch_size = 24です。テストプログラムは 10 イタレーション計算を行い、その平均（mean) と標準偏差（std)　です。
+The test data consists of 1,000 samples, with a `batch_size` of 24. The test program performs 10 iterations, and the results shown are the mean and standard deviation.
 
-### ファインチューニング前のデータ( repeat_penalty = 0.0 )
+### Data before fine-tuning ( repeat_penalty = 0.0 )
 
 ```
               mean       std
@@ -261,10 +258,10 @@ rc hypo   :27.4090       0.0
 rc label  : 4.8580       5.0263e-7
 ```
 
-ここで、length は推論した文章の長さと教師文章の長さの差を 128 トークンで割った絶対値の平均です。rc hypo は推論した文章の repeat countであり、rc label は教師文章のrepeat count です。
+Here, `length` is the average of the absolute differences between the lengths of the inferred text and the reference (ground-truth) text, divided by 128 tokens. `rc_hypo` represents the repeat count of the inferred text, while `rc_label` represents the repeat count of the reference text.
 
 
-### ファインチューニング後のデータ( repeat_penalty = 0.0870 
+### Data after fine-tuning (repeat_penalty = 0.0870 )
 
 ```
               mean       std
@@ -279,7 +276,7 @@ rc hypo   : 6.4140       5.0263e-7
 rc label  : 4.8580       5.0263e-7
 ```
 
-### ファインチューニング前のデータ( repeat_penalty = 0.0870 )
+### Data before fine-tuning ( repeat_penalty = 0.0870 )
 
 ```
               mean       std
@@ -294,6 +291,6 @@ rc hypo   : 2.0780       2.5132e-7
 rc label  : 4.8580       5.0263e-7
 ```
 
-## まとめ
+## Summary
 
-ファインチューニングができていることが分かる。
+It is evident that fine-tuning has been performed.
